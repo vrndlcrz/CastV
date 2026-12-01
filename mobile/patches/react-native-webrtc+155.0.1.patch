@@ -1,0 +1,162 @@
+diff --git a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/GetUserMediaImpl.java b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/GetUserMediaImpl.java
+index a2e5098..336e6eb 100644
+--- a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/GetUserMediaImpl.java
++++ b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/GetUserMediaImpl.java
+@@ -69,6 +69,7 @@ class GetUserMediaImpl {
+     private Intent mediaProjectionPermissionResultData;
+     private boolean createConfigForDefaultDisplay = false;
+     private float resolutionScale = 1.0f;
++    private int screenCaptureFps = 30;
+ 
+     GetUserMediaImpl(WebRTCModule webRTCModule, ReactApplicationContext reactContext) {
+         this.webRTCModule = webRTCModule;
+@@ -310,6 +311,7 @@ class GetUserMediaImpl {
+         // Default values
+         boolean createConfigForDefaultDisplay = false;
+         float scale = 1.0f;
++        int fps = 30;
+ 
+         if (androidConstraints != null) {
+             // MediaProjectionConfig need API level 34
+@@ -322,14 +324,19 @@ class GetUserMediaImpl {
+                 && androidConstraints.getType("resolutionScale") == ReadableType.Number) {
+                 scale = (float) androidConstraints.getDouble("resolutionScale");
+             }
++            if (androidConstraints.hasKey("fps")
++                && androidConstraints.getType("fps") == ReadableType.Number) {
++                fps = (int) androidConstraints.getDouble("fps");
++            }
+         }
+ 
+         this.createConfigForDefaultDisplay = createConfigForDefaultDisplay;
+         // Force the value in [0, 1]
+         this.resolutionScale = Math.max(0.0f, Math.min(1.0f, scale));
++        this.screenCaptureFps = Math.max(15, Math.min(120, fps));
+ 
+         Log.d(TAG, "initializeConstraints: createConfigForDefaultDisplay=" + this.createConfigForDefaultDisplay
+-            + " resolutionScale=" + this.resolutionScale);
++            + " resolutionScale=" + this.resolutionScale + " fps=" + this.screenCaptureFps);
+     }
+ 
+     void getDisplayMedia(final ReadableMap constraints, Promise promise) {
+@@ -461,7 +468,7 @@ class GetUserMediaImpl {
+         int width = displayMetrics.widthPixels;
+         int height = displayMetrics.heightPixels;
+         ScreenCaptureController screenCaptureController = new ScreenCaptureController(
+-                reactContext.getCurrentActivity(), width, height, mediaProjectionPermissionResultData, resolutionScale);
++                reactContext.getCurrentActivity(), width, height, mediaProjectionPermissionResultData, resolutionScale, screenCaptureFps);
+         return createVideoTrack(screenCaptureController);
+     }
+ 
+diff --git a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/ScreenCaptureController.java b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/ScreenCaptureController.java
+index 554739d..a93d0bf 100644
+--- a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/ScreenCaptureController.java
++++ b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/ScreenCaptureController.java
+@@ -17,8 +17,6 @@ public class ScreenCaptureController extends AbstractVideoCaptureController {
+      */
+     private static final String TAG = ScreenCaptureController.class.getSimpleName();
+ 
+-    private static final int DEFAULT_FPS = 30;
+-
+     private final Intent mediaProjectionPermissionResultData;
+ 
+     private final OrientationEventListener orientationListener;
+@@ -26,7 +24,11 @@ public class ScreenCaptureController extends AbstractVideoCaptureController {
+     private final Context context;
+ 
+     public ScreenCaptureController(Context context, int width, int height, Intent mediaProjectionPermissionResultData, float resolutionScale) {
+-        super((int)(width * resolutionScale), (int)(height * resolutionScale), DEFAULT_FPS);
++        this(context, width, height, mediaProjectionPermissionResultData, resolutionScale, 30);
++    }
++
++    public ScreenCaptureController(Context context, int width, int height, Intent mediaProjectionPermissionResultData, float resolutionScale, int fps) {
++        super((int)(width * resolutionScale), (int)(height * resolutionScale), fps);
+ 
+         this.mediaProjectionPermissionResultData = mediaProjectionPermissionResultData;
+ 
+@@ -43,7 +45,7 @@ public class ScreenCaptureController extends AbstractVideoCaptureController {
+                 // thread and may deadlock.
+                 ThreadUtils.runOnExecutor(() -> {
+                     try {
+-                        videoCapturer.changeCaptureFormat(width, height, DEFAULT_FPS);
++                        videoCapturer.changeCaptureFormat(width, height, targetFps);
+                     } catch (Exception ex) {
+                         // We ignore exceptions here. The video capturer runs on its own
+                         // thread and we cannot synchronize with it.
+@@ -62,8 +64,21 @@ public class ScreenCaptureController extends AbstractVideoCaptureController {
+         return "screen-capture";
+     }
+ 
++    @Override
++    public void startCapture() {
++        super.startCapture();
++        WebRTCModuleOptions.MediaProjectionListener listener = WebRTCModuleOptions.getInstance().mediaProjectionListener;
++        if (listener != null && videoCapturer instanceof ScreenCapturerAndroid) {
++            listener.onMediaProjectionStarted(((ScreenCapturerAndroid) videoCapturer).getMediaProjection());
++        }
++    }
++
+     @Override
+     public void dispose() {
++        WebRTCModuleOptions.MediaProjectionListener listener = WebRTCModuleOptions.getInstance().mediaProjectionListener;
++        if (listener != null) {
++            listener.onMediaProjectionStopped();
++        }
+         MediaProjectionService.abort(context);
+         super.dispose();
+     }
+@@ -76,6 +91,10 @@ public class ScreenCaptureController extends AbstractVideoCaptureController {
+                     public void onStop() {
+                         Log.w(TAG, "Media projection stopped.");
+                         orientationListener.disable();
++                        WebRTCModuleOptions.MediaProjectionListener listener = WebRTCModuleOptions.getInstance().mediaProjectionListener;
++                        if (listener != null) {
++                            listener.onMediaProjectionStopped();
++                        }
+                         stopCapture();
+ 
+                         if (capturerEventsListener != null) {
+diff --git a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/WebRTCModuleOptions.java b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/WebRTCModuleOptions.java
+index 01d31d7..6fc81f9 100644
+--- a/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/WebRTCModuleOptions.java
++++ b/node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/WebRTCModuleOptions.java
+@@ -1,5 +1,7 @@
+ package com.oney.WebRTCModule;
+ 
++import android.media.projection.MediaProjection;
++
+ import org.webrtc.Loggable;
+ import org.webrtc.Logging;
+ import org.webrtc.VideoDecoderFactory;
+@@ -7,6 +9,11 @@ import org.webrtc.VideoEncoderFactory;
+ import org.webrtc.audio.AudioDeviceModule;
+ 
+ public class WebRTCModuleOptions {
++    public interface MediaProjectionListener {
++        void onMediaProjectionStarted(MediaProjection projection);
++        void onMediaProjectionStopped();
++    }
++
+     private static WebRTCModuleOptions instance;
+ 
+     public VideoEncoderFactory videoEncoderFactory;
+@@ -16,6 +23,7 @@ public class WebRTCModuleOptions {
+     public Logging.Severity loggingSeverity;
+     public String fieldTrials;
+     public boolean enableMediaProjectionService;
++    public MediaProjectionListener mediaProjectionListener;
+ 
+     public static WebRTCModuleOptions getInstance() {
+         if (instance == null) {
+diff --git a/node_modules/react-native-webrtc/lib/typescript/getDisplayMedia.d.ts b/node_modules/react-native-webrtc/lib/typescript/getDisplayMedia.d.ts
+index 19058be..f22214e 100644
+--- a/node_modules/react-native-webrtc/lib/typescript/getDisplayMedia.d.ts
++++ b/node_modules/react-native-webrtc/lib/typescript/getDisplayMedia.d.ts
+@@ -3,6 +3,7 @@ export interface Constraints {
+     android?: {
+         createConfigForDefaultDisplay?: boolean;
+         resolutionScale?: number;
++        fps?: number;
+     };
+ }
+ export default function getDisplayMedia(constraints?: Constraints): Promise<MediaStream>;
