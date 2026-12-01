@@ -1,0 +1,3 @@
+-keep class app.castv.mobile.** { *; }
+-keep class com.oney.WebRTCModule.** { *; }
+-keep class org.webrtc.** { *; }
