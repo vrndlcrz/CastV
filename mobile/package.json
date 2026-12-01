@@ -23,6 +23,8 @@
     "react-native-webrtc": "155.0.1"
   },
   "devDependencies": {
+    "@react-native-community/cli": "21.0.0",
+    "@react-native-community/cli-platform-android": "21.0.0",
     "@react-native/babel-preset": "0.88.1",
     "@react-native/metro-config": "0.88.1",
     "@react-native/typescript-config": "0.88.1",
